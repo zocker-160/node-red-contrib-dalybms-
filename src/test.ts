@@ -6,6 +6,7 @@ import { DalyData } from "./data";
 import { MockBms, MockBmsState } from "./mockbms";
 import { CMD } from "./constants";
 import { SerialSingleton } from "./singleton";
+import { DalySettings } from "./settings";
 
 
 /*
@@ -15,14 +16,18 @@ import { SerialSingleton } from "./singleton";
  *     node dist/test.js /dev/ttyUSB0 [--board 1] [--baud 9600] [--count 1] [--interval 2000]
  *                                    [--timeout 500] [--retries 3] [--no-extended] [--debug]
  *
+ *   read settings instead of realtime data:
+ *     node dist/test.js /dev/ttyUSB0 --settings [--board 1] [--debug]
+ *
  *   self test against a simulated BMS (no hardware needed):
- *     node dist/test.js --mock [--debug]
+ *     node dist/test.js --mock [--settings] [--debug]
  */
 
 const { values: args, positionals } = parseArgs({
     allowPositionals: true,
     options: {
         mock: { type: "boolean", default: false },
+        settings: { type: "boolean", default: false },
         board: { type: "string", default: "1" },
         baud: { type: "string", default: "9600" },
         count: { type: "string", default: "1" },
@@ -56,7 +61,7 @@ async function readReal(path: string) {
             if (i > 0) await new Promise(r => setTimeout(r, parseInt(args.interval!)));
 
             const start = Date.now();
-            const data = await bms.readAll();
+            const data = args.settings ? await bms.readSettings() : await bms.readAll();
             console.dir(data, { depth: null, breakLength: 120 });
             console.log(`read took ${Date.now() - start} ms`);
         }
@@ -118,6 +123,107 @@ async function withMock(state: MockBmsState, options: { timeout?: number, retrie
     });
     return { mock, bms };
 }
+
+// raw settings answers, values in the comments
+const hex = (s: string) => Buffer.from(s.replace(/\s/g, ""), "hex");
+
+function textFrames(text: string, frameCount: number, firstFrame = 1, fill = 0x00): Buffer[] {
+    return [...Array(frameCount).keys()].map(i => {
+        const d = Buffer.alloc(8, fill);
+        d[0] = firstFrame + i;
+        d.write(text.substring(i * 7, i * 7 + 7), 1, "latin1");
+        return d;
+    });
+}
+
+const settingsAnswers: Partial<Record<number, Buffer[]>> = {
+    // 100000 mAh, 3200 mV
+    [CMD.RatedValues]: [hex("000186A0 00000C80")],
+    // 1 board, 16 cells, 2 NTCs
+    [CMD.AcquisitionBoards]: [hex("01 10 00 00 02 00 00 00")],
+    // 1234 Ah, 1200 Ah
+    [CMD.CumulativeCapacity]: [hex("000004D2 000004B0")],
+    // LiFePO4, mode 1, 2024-07-12, 3600 s, 0.5 A
+    [CMD.BatteryInfo]: [hex("00 01 18 07 0C 0E10 05")],
+    [CMD.FirmwareIndex]: [Buffer.from("DL123456", "latin1")],
+    // 0x56 (ip) is not supported
+    [CMD.BatteryCode]: textFrames("BATCODE-0123456789-ABCDEFGHIJKL", 5),
+    [CMD.SerialNumber]: textFrames("SN-0123456789ABCDEFGHIJKLMNOP", 5),
+    // only frame 1 + 2, no second software version
+    [CMD.SoftwareVersion]: textFrames("DL-SW-V1.2.3.4", 2),
+    [CMD.HardwareVersion]: [
+        ...textFrames("DL-HW-V2.0", 2),
+        ...textFrames("ABCD", 2, 3, 0xFF),
+    ],
+    // 3.65 V, 3.75 V, 2.8 V, 2.5 V
+    [CMD.CellVoltageLimits]: [hex("0E42 0EA6 0AF0 09C4")],
+    // 58.4 V, 60.0 V, 44.8 V, 40.0 V
+    [CMD.PackVoltageLimits]: [hex("0248 0258 01C0 0190")],
+    // charge 100 A / 150 A (30000 - raw), discharge 150 A / 200 A (raw - 30000)
+    [CMD.CurrentLimits]: [hex("7148 6F54 7B0C 7D00")],
+    // 55, 60, 0, -5, 60, 65, -10, -20 °C
+    [CMD.TemperatureLimits]: [hex("5F 64 28 23 64 69 1E 14")],
+    // 100 %, 100 %, 10 %, 5 %
+    [CMD.SocLimits]: [hex("03E8 03E8 0064 0032")],
+    // 0.3 V, 0.5 V, 10 °C, 15 °C
+    [CMD.DifferenceLimits]: [hex("012C 01F4 0A 0F 0000")],
+    // 3.4 V, 0.03 V, 3.45 V
+    [CMD.BalanceSettings]: [hex("0D48 001E 0D7A 0000")],
+    // 500 A, 0.1 mΩ
+    [CMD.ShortCircuit]: [hex("01F4 0064 00000000")],
+    // 2026-12-28 17:30:05
+    [CMD.Rtc]: [hex("1A 0C 1C 11 1E 05 00 00")],
+    [CMD.BoardInfo]: [hex("01 00 000000000000")],
+    // heat 5 / 10 °C, fan 45 / 40 °C, key logic 0xA5, TC protocol on, 25 mA
+    [CMD.ControlSettings]: [hex("2D 32 55 50 A5 A5 0019")],
+    [CMD.ActiveBalancerSwitch]: [hex("01 00 000000000000")],
+    // 0x68 (active balancer settings) is not supported
+    // PYLON via CAN
+    [CMD.Inverter]: [hex("01 01 000000000000")],
+};
+
+const expectedSettings: DalySettings = {
+    board: 1,
+    rated: { capacity: 100, voltage: 3.2 },
+    acquisitionBoards: { count: 1, cellCounts: [16, 0, 0], temperatureSensorCounts: [2, 0, 0] },
+    cumulativeCapacity: { charge: 1234, discharge: 1200 },
+    battery: {
+        type: "LiFePO4", typeRaw: 0, operationMode: 1,
+        productionDate: "2024-07-12", sleepTime: 3600, currentWave: 0.5,
+    },
+    firmwareIndex: "DL123456",
+    batteryCode: "BATCODE-0123456789-ABCDEFGHIJKL",
+    serialNumber: "SN-0123456789ABCDEFGHIJKLMNOP",
+    ip: null,
+    softwareVersion: "DL-SW-V1.2.3.4",
+    softwareVersion2: null,
+    hardwareVersion: "DL-HW-V2.0",
+    hardwareVersion2: "ABCD",
+    limits: {
+        cellVoltage: { highL1: 3.65, highL2: 3.75, lowL1: 2.8, lowL2: 2.5 },
+        packVoltage: { highL1: 58.4, highL2: 60, lowL1: 44.8, lowL2: 40 },
+        current: { chargeL1: 100, chargeL2: 150, dischargeL1: 150, dischargeL2: 200 },
+        temperature: {
+            chargeHighL1: 55, chargeHighL2: 60, chargeLowL1: 0, chargeLowL2: -5,
+            dischargeHighL1: 60, dischargeHighL2: 65, dischargeLowL1: -10, dischargeLowL2: -20,
+        },
+        soc: { highL1: 100, highL2: 100, lowL1: 10, lowL2: 5 },
+        difference: { cellVoltageL1: 0.3, cellVoltageL2: 0.5, temperatureL1: 10, temperatureL2: 15 },
+    },
+    balancing: { startVoltage: 3.4, startDiffVoltage: 0.03, stopVoltage: 3.45 },
+    shortCircuit: { current: 500, samplingResistance: 0.1 },
+    rtc: "2026-12-28 17:30:05",
+    boardInfo: { boardNumber: 1, slaveCount: 0 },
+    control: {
+        heatingOnTemperature: 5, heatingOffTemperature: 10,
+        fanOnTemperature: 45, fanOffTemperature: 40,
+        keyLogic: "dmosAndSleep", tcProtocol: true, selfConsumption: 25,
+    },
+    activeBalancerEnabled: true,
+    activeBalancer: null,
+    inverter: { protocol: "PYLON", protocolIndex: 1, communication: "CAN" },
+};
+
 
 const tests: [string, () => Promise<void>][] = [
 
@@ -219,6 +325,42 @@ const tests: [string, () => Promise<void>][] = [
         assert.deepEqual(results.map(r => r.status), ["fulfilled", "rejected", "fulfilled"]);
         assert.deepEqual(log, ["a start", "a end", "b start", "b end", "c start", "c end"]);
     }],
+
+    ["settings: decodes all settings (noise, unsupported commands, partial text answers)", async () => {
+        const { bms } = await withMock({ ...csvState, settings: settingsAnswers, noise: true },
+                                       { timeout: 100 });
+        const settings = await bms.readSettings();
+        await bms.close();
+
+        assert.deepEqual(settings, expectedSettings);
+    }],
+
+    ["settings: everything except 0x50 unsupported, each retried at most once", async () => {
+        const { bms } = await withMock(
+            { ...csvState, settings: { [CMD.RatedValues]: settingsAnswers[CMD.RatedValues] } },
+            { timeout: 50, retries: 3 });
+        let requests = 0;
+        const write = (bms as any).port.port.write;
+        (bms as any).port.port.write = (buf: Buffer) => { requests++; return write(buf); };
+
+        const settings = await bms.readSettings();
+        await bms.close();
+
+        assert.deepEqual(settings.rated, { capacity: 100, voltage: 3.2 });
+        assert.equal(settings.battery, null);
+        assert.equal(settings.softwareVersion, null);
+        assert.equal(settings.limits.cellVoltage, null);
+        assert.equal(settings.inverter, null);
+        // 0x50 once, 23 unsupported commands twice each (1 retry)
+        assert.equal(requests, 1 + 23 * 2);
+    }],
+
+    ["settings: fails if the BMS does not answer at all", async () => {
+        const { bms } = await withMock({ ...csvState, settings: settingsAnswers, silent: true },
+                                       { timeout: 50, retries: 1 });
+        await assert.rejects(bms.readSettings(), /no answer for 0x50 from BMS 1/);
+        await bms.close();
+    }],
 ];
 
 
@@ -238,8 +380,9 @@ async function runMockTests() {
 
     if (args.debug || failed === 0) {
         // show what a payload looks like
-        const { bms } = await withMock(csvState);
-        console.dir(await bms.readAll(), { depth: null, breakLength: 120 });
+        const { bms } = await withMock({ ...csvState, settings: settingsAnswers });
+        console.dir(args.settings ? await bms.readSettings() : await bms.readAll(),
+                    { depth: null, breakLength: 120 });
         await bms.close();
     }
 
@@ -259,7 +402,7 @@ else if (positionals.length === 1) {
 }
 else {
     console.log("usage: node dist/test.js <serial port> [--board 1] [--baud 9600] [--count 1] [--interval 2000]");
-    console.log("                                       [--timeout 500] [--retries 3] [--no-extended] [--debug]");
-    console.log("       node dist/test.js --mock [--debug]");
+    console.log("                                       [--timeout 500] [--retries 3] [--no-extended] [--settings] [--debug]");
+    console.log("       node dist/test.js --mock [--settings] [--debug]");
     process.exitCode = 1;
 }

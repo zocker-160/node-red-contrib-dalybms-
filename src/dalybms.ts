@@ -23,6 +23,29 @@ import {
     decodeTemperatures,
     decodeWakeupStatus
 } from "./data";
+import {
+    DalySettings,
+    decodeAcquisitionBoards,
+    decodeActiveBalancerSettings,
+    decodeActiveBalancerSwitch,
+    decodeBalanceSettings,
+    decodeBatteryInfo,
+    decodeBoardInfo,
+    decodeCellVoltageLimits,
+    decodeControlSettings,
+    decodeCumulativeCapacity,
+    decodeCurrentLimits,
+    decodeDifferenceLimits,
+    decodeFirmwareIndex,
+    decodeInverter,
+    decodeMultiFrameText,
+    decodePackVoltageLimits,
+    decodeRatedValues,
+    decodeRtc,
+    decodeShortCircuit,
+    decodeSocLimits,
+    decodeTemperatureLimits
+} from "./settings";
 
 
 export type Port = SerialPort | SerialPortMock;
@@ -171,11 +194,8 @@ export class DalyBms {
         if (this.extended) {
             this.status?.("reading extended data");
 
-            const ab = await this.requestOptional(CMD.ActiveBalancer);
-            activeBalancer = ab ? decodeActiveBalancer(ab) : null;
-
-            const wu = await this.requestOptional(CMD.WakeupStatus);
-            wakeup = wu ? decodeWakeupStatus(wu) : null;
+            activeBalancer = await this.readOptional(CMD.ActiveBalancer, decodeActiveBalancer);
+            wakeup = await this.readOptional(CMD.WakeupStatus, decodeWakeupStatus);
         }
 
         return {
@@ -195,14 +215,95 @@ export class DalyBms {
     }
 
     /**
+     * requests and decodes all settings (read only)
+     *
+     * Only 0x50 is mandatory (fails if the BMS does not answer at all),
+     * every other group is null if the BMS does not support the command.
+     * Unsupported commands are retried at most once, to keep the read time acceptable.
+     */
+    async readSettings(): Promise<DalySettings> {
+        await this.open();
+
+        const retries = Math.min(this.retries, 1);
+        const opt = <T>(cmd: CMD, decode: (d: Buffer) => T) => this.readOptional(cmd, decode, retries);
+        const text = (cmd: CMD, frameCount: number, maxLength: number, firstFrame = 1) =>
+            this.requestOptional(cmd, frameCount, retries, true)
+                .then(frames => frames ? decodeMultiFrameText(frames, maxLength, firstFrame) : null);
+
+        this.status?.("reading rated values");
+        const rated = decodeRatedValues(await this.requestSingle(CMD.RatedValues));
+
+        this.status?.("reading battery info");
+        const acquisitionBoards = await opt(CMD.AcquisitionBoards, decodeAcquisitionBoards);
+        const cumulativeCapacity = await opt(CMD.CumulativeCapacity, decodeCumulativeCapacity);
+        const battery = await opt(CMD.BatteryInfo, decodeBatteryInfo);
+        const firmwareIndex = await opt(CMD.FirmwareIndex, decodeFirmwareIndex);
+        const batteryCode = await text(CMD.BatteryCode, 5, 32);
+        const serialNumber = await text(CMD.SerialNumber, 5, 30);
+        const ip = await text(CMD.Ip, 7, 48);
+
+        this.status?.("reading versions");
+        // frame 1 + 2: version, frame 3 + 4: second version (optional)
+        const sw = await this.requestOptional(CMD.SoftwareVersion, 4, retries, true);
+        const hw = await this.requestOptional(CMD.HardwareVersion, 4, retries, true);
+
+        this.status?.("reading alarm thresholds");
+        const limits = {
+            cellVoltage: await opt(CMD.CellVoltageLimits, decodeCellVoltageLimits),
+            packVoltage: await opt(CMD.PackVoltageLimits, decodePackVoltageLimits),
+            current: await opt(CMD.CurrentLimits, decodeCurrentLimits),
+            temperature: await opt(CMD.TemperatureLimits, decodeTemperatureLimits),
+            soc: await opt(CMD.SocLimits, decodeSocLimits),
+            difference: await opt(CMD.DifferenceLimits, decodeDifferenceLimits),
+        };
+
+        this.status?.("reading other settings");
+        const balancing = await opt(CMD.BalanceSettings, decodeBalanceSettings);
+        const shortCircuit = await opt(CMD.ShortCircuit, decodeShortCircuit);
+        const rtc = await opt(CMD.Rtc, decodeRtc);
+        const boardInfo = await opt(CMD.BoardInfo, decodeBoardInfo);
+        const control = await opt(CMD.ControlSettings, decodeControlSettings);
+        const activeBalancerEnabled = await opt(CMD.ActiveBalancerSwitch, decodeActiveBalancerSwitch);
+        const activeBalancer = await opt(CMD.ActiveBalancerSettings, decodeActiveBalancerSettings);
+        const inverter = await opt(CMD.Inverter, decodeInverter);
+
+        return {
+            board: this.board,
+            rated: rated,
+            acquisitionBoards: acquisitionBoards,
+            cumulativeCapacity: cumulativeCapacity,
+            battery: battery,
+            firmwareIndex: firmwareIndex,
+            batteryCode: batteryCode,
+            serialNumber: serialNumber,
+            ip: ip,
+            softwareVersion: sw ? decodeMultiFrameText(sw, 14, 1) : null,
+            softwareVersion2: sw ? decodeMultiFrameText(sw, 14, 3) : null,
+            hardwareVersion: hw ? decodeMultiFrameText(hw, 14, 1) : null,
+            hardwareVersion2: hw ? decodeMultiFrameText(hw, 14, 3) : null,
+            limits: limits,
+            balancing: balancing,
+            shortCircuit: shortCircuit,
+            rtc: rtc,
+            boardInfo: boardInfo,
+            control: control,
+            activeBalancerEnabled: activeBalancerEnabled,
+            activeBalancer: activeBalancer,
+            inverter: inverter,
+        };
+    }
+
+    /**
      * sends a request and waits for `frameCount` answer frames,
      * repeats the request on timeout
+     * @param allowPartial on timeout, accept an incomplete multi frame answer instead of failing
      * @returns data bytes of every answer frame, ordered by frame number
      */
-    async request(cmd: CMD, frameCount: number = 1, retries: number = this.retries): Promise<Buffer[]> {
+    async request(cmd: CMD, frameCount: number = 1, retries: number = this.retries,
+                  allowPartial: boolean = false): Promise<Buffer[]> {
         for (let attempt = 0; ; attempt++) {
             try {
-                return await this.transaction(cmd, frameCount);
+                return await this.transaction(cmd, frameCount, allowPartial);
             }
             catch (err) {
                 if (err instanceof TimeoutError && attempt < retries) {
@@ -221,12 +322,12 @@ export class DalyBms {
 
     /**
      * for commands which are not supported by every BMS:
-     * no retries and null instead of an error if there is no answer
+     * null instead of an error if there is no answer (default: no retries)
      */
-    async requestOptional(cmd: CMD): Promise<Buffer | null> {
+    async requestOptional(cmd: CMD, frameCount: number = 1, retries: number = 0,
+                          allowPartial: boolean = false): Promise<Buffer[] | null> {
         try {
-            const [data] = await this.request(cmd, 1, 0);
-            return data;
+            return await this.request(cmd, frameCount, retries, allowPartial);
         }
         catch (err) {
             if (err instanceof TimeoutError) {
@@ -237,7 +338,12 @@ export class DalyBms {
         }
     }
 
-    private async transaction(cmd: CMD, frameCount: number): Promise<Buffer[]> {
+    private async readOptional<T>(cmd: CMD, decode: (d: Buffer) => T, retries: number = 0): Promise<T | null> {
+        const frames = await this.requestOptional(cmd, 1, retries);
+        return frames ? decode(frames[0]) : null;
+    }
+
+    private async transaction(cmd: CMD, frameCount: number, allowPartial: boolean): Promise<Buffer[]> {
         await sleep(COMMAND_DELAY);
 
         return new Promise((resolve, reject) => {
@@ -248,7 +354,18 @@ export class DalyBms {
                 this.frameHandler = undefined;
             };
 
+            const finish = () => {
+                cleanup();
+                resolve([...frames.entries()]
+                    .sort(([a], [b]) => a - b)
+                    .map(([, data]) => data));
+            };
+
             const timer = setTimeout(() => {
+                if (allowPartial && frames.size > 0) {
+                    finish();
+                    return;
+                }
                 cleanup();
                 reject(new TimeoutError(cmd, this.board, frames.size, frameCount));
             }, this.timeout);
@@ -271,10 +388,7 @@ export class DalyBms {
                 }
 
                 if (frames.size === frameCount) {
-                    cleanup();
-                    resolve([...frames.entries()]
-                        .sort(([a], [b]) => a - b)
-                        .map(([, data]) => data));
+                    finish();
                 }
             };
 

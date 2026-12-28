@@ -1,0 +1,125 @@
+<script type="text/javascript">
+(function() {
+    const label = "read settings";
+
+    RED.nodes.registerType('dalybms-settings',{
+        paletteLabel: label,
+        category: 'Daly BMS',
+        color: '#a6bbcf',
+        defaults: {
+            name: {value: ""},
+            serial: {type: "serial-port", required: true},
+            board: {value: 1, required: true, validate: RED.validators.number()},
+            timeout: {value: 500, required: true, validate: RED.validators.number()},
+            retries: {value: 3, required: true, validate: RED.validators.number()}
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: "cog.svg",
+        label: function() {
+            return this.name || label;
+        },
+        oneditprepare: function() {
+            $("#node-input-board").spinner({min: 1, max: 16});
+            $("#node-input-timeout").spinner({min: 50, step: 50});
+            $("#node-input-retries").spinner({min: 0, max: 10});
+        }
+    });
+})();
+</script>
+
+<script type="text/html" data-template-name="dalybms-settings">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-serial"><i class="fa fa-random"></i> Serial Port</label>
+        <input id="node-input-serial">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-board"><i class="fa fa-hashtag"></i> Board No.</label>
+        <input type="text" id="node-input-board" style="width: 80px">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-timeout"><i class="fa fa-clock-o"></i> Timeout</label>
+        <input type="text" id="node-input-timeout" style="width: 80px"> ms
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-retries"><i class="fa fa-repeat"></i> Retries</label>
+        <input type="text" id="node-input-retries" style="width: 80px">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="dalybms-settings">
+    <p>Reads all settings / parameters from a Daly BMS over UART / RS485.
+       This node only reads, it never changes anything on the BMS.</p>
+
+    <h3>Configuration</h3>
+    <dl class="message-properties">
+        <dt>Serial Port</dt>
+        <dd>Serial port config node. The Daly BMS uses <b>9600 baud, 8N1</b>
+            (the serial-port config node defaults to 57600, change it!).</dd>
+        <dt>Board No.</dt>
+        <dd>Address of the BMS, <code>1</code> unless you use multiple BMS on one RS485 bus.</dd>
+        <dt>Timeout / Retries</dt>
+        <dd>How long to wait for an answer and how often to repeat a request.
+            Only the first request (rated values) uses all retries and fails the read
+            if the BMS does not answer. Every other value is retried at most once and
+            set to <code>null</code> if the BMS does not support it.</dd>
+    </dl>
+
+    <h3>Inputs</h3>
+    <p>Any message triggers a read. Reading all settings takes a few seconds,
+       settings do not change often, so there is no need to poll them frequently.
+       Read nodes using the same serial port are queued and executed one after another.</p>
+
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>payload <span class="property-type">object</span></dt>
+        <dd>
+            Each group is <code>null</code> if the BMS does not support the command.
+            <ul>
+                <li><code>board</code></li>
+                <li><code>rated</code>: <code>capacity</code> (Ah), <code>voltage</code> (V)</li>
+                <li><code>acquisitionBoards</code>: <code>count</code>, <code>cellCounts[3]</code>,
+                    <code>temperatureSensorCounts[3]</code></li>
+                <li><code>cumulativeCapacity</code>: <code>charge</code>, <code>discharge</code> (Ah)</li>
+                <li><code>battery</code>: <code>type</code> (LiFePO4, Li-ion, LTO, Na-ion), <code>typeRaw</code>,
+                    <code>operationMode</code>, <code>productionDate</code>,
+                    <code>sleepTime</code> (s, null = never), <code>currentWave</code> (A)</li>
+                <li><code>firmwareIndex</code>, <code>batteryCode</code>, <code>serialNumber</code>,
+                    <code>ip</code> (strings)</li>
+                <li><code>softwareVersion</code>, <code>softwareVersion2</code>,
+                    <code>hardwareVersion</code>, <code>hardwareVersion2</code></li>
+                <li><code>limits</code> (alarm thresholds, level 1 / level 2):
+                    <ul>
+                        <li><code>cellVoltage</code> (V), <code>packVoltage</code> (V), <code>soc</code> (%):
+                            <code>highL1</code>, <code>highL2</code>, <code>lowL1</code>, <code>lowL2</code></li>
+                        <li><code>current</code> (A): <code>chargeL1/L2</code>, <code>dischargeL1/L2</code></li>
+                        <li><code>temperature</code> (°C): <code>chargeHighL1/L2</code>, <code>chargeLowL1/L2</code>,
+                            <code>dischargeHighL1/L2</code>, <code>dischargeLowL1/L2</code></li>
+                        <li><code>difference</code>: <code>cellVoltageL1/L2</code> (V),
+                            <code>temperatureL1/L2</code> (°C)</li>
+                    </ul>
+                </li>
+                <li><code>balancing</code>: <code>startVoltage</code>, <code>startDiffVoltage</code>,
+                    <code>stopVoltage</code> (V)</li>
+                <li><code>shortCircuit</code>: <code>current</code> (A), <code>samplingResistance</code> (mΩ)</li>
+                <li><code>rtc</code> (BMS clock, <code>YYYY-MM-DD hh:mm:ss</code>)</li>
+                <li><code>boardInfo</code>: <code>boardNumber</code>, <code>slaveCount</code></li>
+                <li><code>control</code>: <code>heatingOnTemperature</code>, <code>heatingOffTemperature</code>,
+                    <code>fanOnTemperature</code>, <code>fanOffTemperature</code> (°C),
+                    <code>keyLogic</code>, <code>tcProtocol</code>, <code>selfConsumption</code> (mA)</li>
+                <li><code>activeBalancerEnabled</code>, <code>activeBalancer</code>:
+                    <code>serialCount</code>, <code>current</code> (A)</li>
+                <li><code>inverter</code>: <code>protocol</code>, <code>protocolIndex</code>,
+                    <code>communication</code> (RS485 / CAN)</li>
+            </ul>
+        </dd>
+    </dl>
+</script>

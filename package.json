@@ -19,7 +19,8 @@
     "license": "ISC",
     "node-red": {
         "nodes": {
-            "dalybms": "dist/NodeDalyBms.js"
+            "dalybms": "dist/NodeDalyBms.js",
+            "dalybms-settings": "dist/NodeDalyBmsSettings.js"
         }
     },
     "devDependencies": {

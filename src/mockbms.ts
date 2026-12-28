@@ -48,6 +48,9 @@ export interface MockBmsState {
     /** null = BMS does not answer 0xD8 */
     wakeup: number[] | null
 
+    /** raw data of every answer frame for all other (settings) commands, missing = not supported */
+    settings?: Partial<Record<number, Buffer[]>>
+
     /** the first request of these commands gets no answer (tests retries) */
     dropFirst?: CMD[]
     /** send all 16 cell voltage frames, like some Daly firmwares do */
@@ -224,7 +227,7 @@ export class MockBms {
                 return [d];
         }
 
-        return [];
+        return s.settings?.[cmd] ?? [];
     }
 }
 
