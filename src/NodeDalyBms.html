@@ -1,0 +1,112 @@
+<script type="text/javascript">
+    const label = "read data";
+
+    RED.nodes.registerType('dalybms-read',{
+        paletteLabel: label,
+        category: 'Daly BMS',
+        color: '#a6bbcf',
+        defaults: {
+            name: {value: ""},
+            serial: {type: "serial-port", required: true},
+            board: {value: 1, required: true, validate: RED.validators.number()},
+            timeout: {value: 500, required: true, validate: RED.validators.number()},
+            retries: {value: 3, required: true, validate: RED.validators.number()},
+            extended: {value: true}
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: "serial.svg",
+        label: function() {
+            return this.name || label;
+        },
+        oneditprepare: function() {
+            $("#node-input-board").spinner({min: 1, max: 16});
+            $("#node-input-timeout").spinner({min: 50, step: 50});
+            $("#node-input-retries").spinner({min: 0, max: 10});
+        }
+    });
+</script>
+
+<script type="text/html" data-template-name="dalybms-read">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-serial"><i class="fa fa-random"></i> Serial Port</label>
+        <input id="node-input-serial">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-board"><i class="fa fa-hashtag"></i> Board No.</label>
+        <input type="text" id="node-input-board" style="width: 80px">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-timeout"><i class="fa fa-clock-o"></i> Timeout</label>
+        <input type="text" id="node-input-timeout" style="width: 80px"> ms
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-retries"><i class="fa fa-repeat"></i> Retries</label>
+        <input type="text" id="node-input-retries" style="width: 80px">
+    </div>
+
+    <div class="form-row">
+        <label for="node-input-extended">&nbsp;</label>
+        <label for="node-input-extended" style="width: auto">
+            <input type="checkbox" id="node-input-extended" style="display: inline-block; width: auto; vertical-align: top;">
+            read extended data (active balancer, wake up source)
+        </label>
+    </div>
+</script>
+
+<script type="text/html" data-help-name="dalybms-read">
+    <p>Reads all realtime data from a Daly BMS over UART / RS485.</p>
+
+    <h3>Configuration</h3>
+    <dl class="message-properties">
+        <dt>Serial Port</dt>
+        <dd>Serial port config node. The Daly BMS uses <b>9600 baud, 8N1</b>
+            (the serial-port config node defaults to 57600, change it!).</dd>
+        <dt>Board No.</dt>
+        <dd>Address of the BMS, <code>1</code> unless you use multiple BMS on one RS485 bus.</dd>
+        <dt>Timeout / Retries</dt>
+        <dd>How long to wait for an answer and how often to repeat a request before failing.</dd>
+        <dt>Extended data</dt>
+        <dd>Additionally request command 0x99 (active balancer) and 0xD8 (wake up source).
+            Not every BMS supports them, they are requested only once and set to
+            <code>null</code> if there is no answer.</dd>
+    </dl>
+
+    <h3>Inputs</h3>
+    <p>Any message triggers a read. Multiple read nodes using the same serial port
+       are queued and executed one after another.</p>
+
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>payload <span class="property-type">object</span></dt>
+        <dd>
+            <ul>
+                <li><code>board</code></li>
+                <li><code>totalVoltage</code>, <code>gatherVoltage</code> (V),
+                    <code>current</code> (A, positive = charging), <code>soc</code> (%)</li>
+                <li><code>maxCellVoltage</code>, <code>maxCellVoltageCell</code>,
+                    <code>minCellVoltage</code>, <code>minCellVoltageCell</code></li>
+                <li><code>maxTemperature</code>, <code>maxTemperatureSensor</code>,
+                    <code>minTemperature</code>, <code>minTemperatureSensor</code> (°C)</li>
+                <li><code>state</code> (idle / charging / discharging), <code>chargeMos</code>,
+                    <code>dischargeMos</code>, <code>bmsLife</code>, <code>remainingCapacity</code> (Ah)</li>
+                <li><code>cellCount</code>, <code>temperatureSensorCount</code>,
+                    <code>chargerConnected</code>, <code>loadConnected</code>,
+                    <code>digitalInputs[4]</code>, <code>digitalOutputs[4]</code>, <code>cycles</code>,
+                    <code>mosTemperature</code> (°C or null)</li>
+                <li><code>cellVoltages[]</code> (V), <code>temperatures[]</code> (°C),
+                    <code>balancing[]</code></li>
+                <li><code>alarms[]</code> (names of active alarms), <code>alarmBytes[8]</code></li>
+                <li><code>activeBalancer</code>, <code>wakeup</code> (object or null)</li>
+            </ul>
+        </dd>
+    </dl>
+</script>
