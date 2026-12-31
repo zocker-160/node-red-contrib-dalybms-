@@ -1,6 +1,6 @@
 {
     "name": "@zocker-160/node-red-contrib-dalybms",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Node-RED node to read data from a Daly BMS over UART / RS485",
     "main": "dist/dalybms.js",
     "scripts": {
