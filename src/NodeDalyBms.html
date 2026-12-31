@@ -5,7 +5,7 @@
     RED.nodes.registerType('dalybms-read',{
         paletteLabel: label,
         category: 'Daly BMS',
-        color: '#a6bbcf',
+        color: '#deb887',
         defaults: {
             name: {value: ""},
             serial: {type: "serial-port", required: true},
@@ -40,6 +40,13 @@
         <input id="node-input-serial">
     </div>
 
+    <div class="form-tips">
+        <b>Serial port config:</b> set <b>9600 baud, 8 data bits, no parity, 1 stop bit</b>.
+        All other settings of the serial-port config node (DTR / RTS / CTS / DSR,
+        input splitting, output characters, response timeout) are ignored.
+        Do not use the same serial-port config with <code>serial in / out / request</code> nodes.
+    </div>
+
     <div class="form-row">
         <label for="node-input-board"><i class="fa fa-hashtag"></i> Board No.</label>
         <input type="text" id="node-input-board" style="width: 80px">
@@ -71,7 +78,21 @@
     <dl class="message-properties">
         <dt>Serial Port</dt>
         <dd>Serial port config node. The Daly BMS uses <b>9600 baud, 8N1</b>
-            (the serial-port config node defaults to 57600, change it!).</dd>
+            (the serial-port config node defaults to 57600, change it!):
+            <ul>
+                <li>Baud rate: <code>9600</code></li>
+                <li>Data bits: <code>8</code>, Parity: <code>None</code>, Stop bits: <code>1</code></li>
+            </ul>
+            This node opens the port itself and only uses the port path, baud rate, data bits,
+            parity and stop bits. Everything else in the serial-port config node is ignored:
+            DTR / RTS / CTS / DSR, start character, input splitting, output format,
+            characters added to output messages and the default response timeout
+            (use <i>Timeout</i> of this node instead).
+            <br>Do not use the same serial-port config node with Node-RED's
+            <code>serial in</code>, <code>serial out</code> or <code>serial request</code> nodes,
+            they would try to open the same port.
+            <br>RS485 direction switching via RTS / GPIO is not supported,
+            the RS485 adapter has to switch direction automatically.</dd>
         <dt>Board No.</dt>
         <dd>Address of the BMS, <code>1</code> unless you use multiple BMS on one RS485 bus.</dd>
         <dt>Timeout / Retries</dt>
